@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BTC Dashboard</title>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui;background:#0a0e17;color:#e0e0e0;padding:20px}
+.container{max-width:1400px;margin:0 auto}
+.header{background:linear-gradient(135deg,#1a2332,#0d1520);padding:30px;border-radius:20px;border:1px solid #2a3a5a;margin-bottom:30px}
+.header h1{font-size:32px;background:linear-gradient(90deg,#f7931a,#fbb03b);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:15px;margin-bottom:20px}
+.stat{background:#1a2332;padding:20px;border-radius:12px;text-align:center;border:1px solid #2a3a5a}
+.stat .label{font-size:12px;color:#8899bb;text-transform:uppercase}
+.stat .value{font-size:24px;font-weight:bold;margin-top:5px}
+.green{color:#00ff88}.red{color:#ff4466}.orange{color:#f7931a}
+.controls{display:flex;gap:15px;flex-wrap:wrap;margin-bottom:20px}
+.controls input{padding:10px;background:#0d1520;border:1px solid #2a3a5a;border-radius:8px;color:#e0e0e0}
+.btn{padding:10px 25px;border:none;border-radius:8px;font-weight:bold;cursor:pointer;transition:0.3s}
+.btn-primary{background:#f7931a;color:#0a0e17}
+.btn-success{background:#00ff88;color:#0a0e17}
+.btn-primary:hover,.btn-success:hover{transform:scale(1.05)}
+.table-container{background:#1a2332;border-radius:12px;padding:20px;max-height:500px;overflow:auto;border:1px solid #2a3a5a}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{background:#0d1520;padding:12px;text-align:left;color:#8899bb;position:sticky;top:0}
+td{padding:10px 12px;border-bottom:1px solid #2a3a5a;font-family:monospace}
+.chart-container{background:#1a2332;border-radius:12px;padding:20px;margin-top:20px;height:400px;border:1px solid #2a3a5a}
+canvas{width:100%!important;height:100%!important}
+::-webkit-scrollbar{width:8px}
+::-webkit-scrollbar-track{background:#0d1520}
+::-webkit-scrollbar-thumb{background:#2a3a5a;border-radius:4px}
+</style>
+</head>
+<body>
+<div class="container">
+<div class="header"><h1>⚡ BTC MICRO RECORDER</h1><p style="color:#8899bb;">Datos desde Firebase</p></div>
+<div class="stats" id="stats">
+<div class="stat"><div class="label">Precio</div><div class="value orange" id="price">$0</div></div>
+<div class="stat"><div class="label">Compra</div><div class="value green" id="buy">$0</div></div>
+<div class="stat"><div class="label">Venta</div><div class="value red" id="sell">$0</div></div>
+<div class="stat"><div class="label">Delta</div><div class="value" id="delta">$0</div></div>
+<div class="stat"><div class="label">Registros</div><div class="value" id="count">0</div></div>
+</div>
+<div class="controls">
+<input type="datetime-local" id="startDate">
+<input type="datetime-local" id="endDate">
+<button class="btn btn-primary" onclick="filterData()">Filtrar</button>
+<button class="btn btn-success" onclick="exportData()">📥 Exportar .txt</button>
+<button onclick="clearFilters()" style="padding:10px 20px;background:#2a3a5a;border:none;border-radius:8px;color:#e0e0e0;cursor:pointer;">Limpiar</button>
+</div>
+<div class="table-container"><table><thead><tr><th>#</th><th>Timestamp</th><th>Precio</th><th>Compra</th><th>Venta</th><th>Delta</th><th>Ratio</th></tr></thead><tbody id="tableBody"><tr><td colspan="7" style="text-align:center;">Cargando...</td></tr></tbody></table></div>
+<div class="chart-container"><canvas id="chart"></canvas></div>
+</div>
+
+<script>
+const firebaseConfig = {
+    apiKey: "AIzaSyB6x2R9v_7xuXcQh7_JR8Mib_vd5FcHclw",
+    authDomain: "btc-micro-recorder.firebaseapp.com",
+    projectId: "btc-micro-recorder",
+    storageBucket: "btc-micro-recorder.appspot.com",
+    messagingSenderId: "106602313715924504179",
+    appId: "1:106602313715924504179:web:46b5cb4abe2b5901"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+let allData=[], filteredData=[], chart=null;
+
+async function loadData(){
+    const snap=await db.collection('btc_records').orderBy('timestamp','desc').limit(500).get();
+    allData=[]; snap.forEach(d=>allData.push(d.data()));
+    allData.reverse(); filteredData=[...allData]; updateUI();
+}
+
+function updateUI(){
+    if(!filteredData.length) return;
+    const last=filteredData[filteredData.length-1];
+    document.getElementById('price').textContent='$'+last.price.toFixed(2);
+    document.getElementById('count').textContent=filteredData.length;
+    let buy=0,sell=0;
+    filteredData.forEach(d=>{buy+=d.buy_vol_usd||0;sell+=d.sell_vol_usd||0;});
+    document.getElementById('buy').textContent='$'+buy.toFixed(0);
+    document.getElementById('sell').textContent='$'+sell.toFixed(0);
+    const delta=buy-sell; const el=document.getElementById('delta');
+    el.textContent='$'+delta.toFixed(0);
+    el.className='value '+(delta>0?'green':delta<0?'red':'');
+    renderTable(); renderChart();
+}
+
+function renderTable(){
+    const tbody=document.getElementById('tableBody');
+    const data=filteredData.slice(-100);
+    if(!data.length){tbody.innerHTML='<tr><td colspan="7">Sin datos</td></tr>';return;}
+    let html='';
+    data.forEach((d,i)=>{
+        const delta=(d.buy_vol_usd||0)-(d.sell_vol_usd||0);
+        html+=`<tr><td>${i+1}</td><td>${new Date(d.timestamp).toLocaleString()}</td><td>$${d.price.toFixed(2)}</td><td class="green">$${(d.buy_vol_usd||0).toFixed(0)}</td><td class="red">$${(d.sell_vol_usd||0).toFixed(0)}</td><td class="${delta>0?'green':'red'}">$${delta.toFixed(0)}</td><td>${(d.ratio||0).toFixed(2)}</td></tr>`;
+    });
+    tbody.innerHTML=html;
+}
+
+function renderChart(){
+    const ctx=document.getElementById('chart').getContext('2d');
+    if(chart)chart.destroy();
+    const data=filteredData.slice(-200);
+    chart=new Chart(ctx,{
+        type:'line',
+        data:{labels:data.map(d=>new Date(d.timestamp).toLocaleTimeString()),datasets:[{label:'Precio BTC',data:data.map(d=>d.price),borderColor:'#f7931a',fill:true,backgroundColor:'rgba(247,147,26,0.1)',tension:0.4,pointRadius:0}]},
+        options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#e0e0e0'}}},scales:{x:{grid:{color:'rgba(255,255,255,0.05)'},ticks:{color:'#8899bb'}},y:{grid:{color:'rgba(255,255,255,0.05)'},ticks:{color:'#8899bb'}}}}
+    });
+}
+
+function filterData(){
+    const start=document.getElementById('startDate').value;
+    const end=document.getElementById('endDate').value;
+    if(!start&&!end){filteredData=[...allData];}
+    else{const s=start?new Date(start).getTime():0;const e=end?new Date(end).getTime():Infinity;filteredData=allData.filter(d=>{const t=new Date(d.timestamp).getTime();return t>=s&&t<=e;});}
+    updateUI();
+}
+
+function clearFilters(){document.getElementById('startDate').value='';document.getElementById('endDate').value='';filteredData=[...allData];updateUI();}
+
+function exportData(){
+    if(!filteredData.length){alert('No hay datos');return;}
+    const now=new Date();const months=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+    let h=now.getHours();const ampm=h>=12?'pm':'am';h=h%12||12;
+    const filename=`${now.getDate()}-${months[now.getMonth()]}-${h}_${String(now.getMinutes()).padStart(2,'0')}${ampm}.txt`;
+    let content='TIMESTAMP,PRICE,BUY_VOL,SELL_VOL,DELTA,RATIO\n';
+    filteredData.forEach(d=>{content+=`${d.timestamp},${d.price},${d.buy_vol_usd||0},${d.sell_vol_usd||0},${(d.buy_vol_usd||0)-(d.sell_vol_usd||0)},${d.ratio||0}\n`;});
+    const blob=new Blob([content],{type:'text/plain'});
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);
+    link.download=filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    alert('✅ Descargado: '+filename);
+}
+
+db.collection('btc_records').orderBy('timestamp','desc').limit(1).onSnapshot(()=>loadData());
+loadData();
+const script=document.createElement('script');
+script.src='https://cdn.jsdelivr.net/npm/chart.js';
+document.head.appendChild(script);
+</script>
+</body>
+</html>
